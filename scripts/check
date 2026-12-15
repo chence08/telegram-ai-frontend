@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+PY=${PYTHON:-.venv/bin/python}
+export PYTHONPATH="$PWD/frontend"
+bash -n bin/tg-bot
+for profile in deepseek glm qwen generic; do
+    CODE_PROFILE="$profile" "$PY" frontend/agent.py --version
+done
+"$PY" -m compileall -q frontend tests
+"$PY" -m unittest discover -s tests -v

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Only the Telegram frontend is managed here. Model servers belong to the operator.
+set -euo pipefail
+umask 077
+ROOT=$(dirname "$(dirname "$(readlink -f "$0")")")
+PY=${TG_PY:-"$ROOT/.venv/bin/python"}
+UNIT=telegram-ai-frontend.service
+case "${1:-help}" in
+  run|setup|check)
+    [[ -x $PY ]] || { echo 'Create .venv and install requirements.txt first.' >&2; exit 1; }
+    exec "$PY" "$ROOT/frontend/tg_bot.py" "$1" ;;
+  install)
+    [[ -x $PY ]] || { echo 'Missing Python environment.' >&2; exit 1; }
+    dir="$HOME/.config/systemd/user"
+    mkdir -p "$dir"
+    # Write an explicit user unit. Credentials stay in the private TOML file.
+    "$PY" - "$dir/$UNIT" "$ROOT/frontend/tg_bot.py" <<'PY'
+import os, sys
+from pathlib import Path
+unit, script = sys.argv[1:]
+def quote(value):
+    if any(c in value for c in '"\\\r\n$'):
+        sys.exit("Unsupported character in unit path")
+    return '"' + value.replace('%', '%%') + '"'
+conf = Path(os.environ.get('TG_CODE_DIR', '~/.config/telegram-ai-frontend')).expanduser().resolve()
+Path(unit).write_text(f"""[Unit]
+Description=Telegram AI Frontend
+After=network-online.target
+
+[Service]
+ExecStart={quote(sys.executable)} -u {quote(script)} run
+Environment={quote('TG_CODE_DIR=' + str(conf))}
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
+""")
+PY
+    systemctl --user daemon-reload
+    systemctl --user enable --now "$UNIT" ;;
+  start|stop|restart|status|disable)
+    if [[ $1 == disable ]]; then exec systemctl --user disable --now "$UNIT"; fi
+    exec systemctl --user "$1" "$UNIT" ;;
+  logs) exec journalctl --user -u "$UNIT" -n 50 -f ;;
+  *) echo "Usage: tg-bot {check|setup|run|install|start|stop|restart|status|disable|logs}" ;;
+esac
