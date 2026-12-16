@@ -35,3 +35,21 @@ models/
 .DS_Store
 .idea/
 .vscode/
+
+# Local pairing, group preferences, delivery offsets and speech assets
+config.tmp
+state.tmp
+group-controls.json
+group-controls.tmp
+group-offset
+group-offset.tmp
+speech-v1/
+*.ogg
+*.oga
+*.opus
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.tar.bz2
+.poller.lock

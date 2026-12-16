@@ -24,6 +24,8 @@ def quote(value):
     return '"' + value.replace('%', '%%') + '"'
 conf = Path(os.environ.get('TG_CODE_DIR', '~/.config/telegram-ai-frontend')).expanduser().resolve()
 config_file = conf / "config.toml"
+speech = os.environ.get("TG_SPEECH_DIR")
+speech_env = "Environment=" + quote("TG_SPEECH_DIR=" + str(Path(speech).expanduser().resolve())) if speech else ""
 mode = "run"
 if config_file.exists() and tomllib.loads(config_file.read_text()).get("group_only"):
     mode = "group-run"
@@ -34,6 +36,8 @@ After=network-online.target
 [Service]
 ExecStart={quote(sys.executable)} -u {quote(script)} {mode}
 Environment={quote('TG_CODE_DIR=' + str(conf))}
+{speech_env}
+KillMode=control-group
 Restart=on-failure
 RestartSec=5
 UMask=0077
@@ -45,9 +49,25 @@ WantedBy=default.target
 PY
     systemctl --user daemon-reload
     systemctl --user enable --now "$UNIT" ;;
+  forget)
+    # Call from an operator-owned backend stop hook. Leave inactive services stopped.
+    [[ "${TG_KEEP_CHATS:-${DS_KEEP_CHATS:-}}" == 1 ]] && exit 0
+    state=$(systemctl --user show -p ActiveState --value "$UNIT")
+    case "$state" in
+      inactive|failed) exit 0 ;;
+      active|reloading|refreshing) ;;
+      *) echo "Cannot confirm cleanup during service transition." >&2; exit 1 ;;
+    esac
+    command_line=$(systemctl --user show -p ExecStart --value "$UNIT")
+    [[ "$command_line" =~ [[:space:]]group-run([[:space:]]|$) ]] || {
+      echo "Refusing to restart a service outside group mode." >&2; exit 1;
+    }
+    systemctl --user try-restart "$UNIT"
+    systemctl --user -q is-active "$UNIT"
+    echo "Cleared in-memory group chats, voice transcripts and pending replies." ;;
   start|stop|restart|status|disable)
     if [[ $1 == disable ]]; then exec systemctl --user disable --now "$UNIT"; fi
     exec systemctl --user "$1" "$UNIT" ;;
   logs) exec journalctl --user -u "$UNIT" -n 50 -f ;;
-  *) echo "Usage: tg-bot {check|setup|group|group-run|run|install|start|stop|restart|status|disable|logs}" ;;
+  *) echo "Usage: tg-bot {check|setup|group|group-run|run|install|start|stop|restart|forget|status|disable|logs}" ;;
 esac

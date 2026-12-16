@@ -4,6 +4,8 @@ cd "$(dirname "$0")/.."
 PY=${PYTHON:-.venv/bin/python}
 export PYTHONPATH="$PWD/frontend"
 bash -n bin/tg-bot
+bash -n scripts/start
+"$PY" -m py_compile scripts/install-voice
 for profile in deepseek glm qwen generic; do
     CODE_PROFILE="$profile" "$PY" frontend/agent.py --version
 done

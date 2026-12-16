@@ -1,71 +1,69 @@
 # Telegram AI Frontend
 
-**Use models you already run from a private Telegram chat or one designated group.** Ask a question, send a screenshot, edit an image, or make a video with sound. The bot builds the controls for the model you select. Your existing server handles loading, offloading and GPU allocation.
-
 [![Frontend checks](https://github.com/chence08/telegram-ai-frontend/actions/workflows/test.yml/badge.svg)](https://github.com/chence08/telegram-ai-frontend/actions/workflows/test.yml)
 
-**Alpha · Linux · Python 3.12 · private or group-only mode.** The frontend runs alongside your model APIs. Telegram still carries your messages and files. Read [the security notes](SECURITY.md) before enabling coding tools.
+Use the models already running on your GPU server from Telegram. Pick a model once and let a whole group continue the conversation. One person can ask a question by voice, another can follow up in text, and a third can adjust a video card and start the render.
 
-## What you can do
-
-| Choose in `/model` | What appears in Telegram | Reference backend |
-| --- | --- | --- |
-| DeepSeek | Streamed replies, effort controls, optional coding tools | DeepSeek V4.1 Flash |
-| GLM | Chat, document input and image questions on vision builds | GLM 5.3 Flash |
-| Qwen | Chat and a parallel research or reasoning task with `/swarm` | Qwen4 via an OpenAI-compatible server |
-| FLUX | A prompt card with size, references, seed, steps and batch controls | ComfyUI with FLUX.3 Klein |
-| MiniMax H3 | A video card with duration, audio, seed, Turbo and an optional LoRA | ComfyUI with MiniMax H3 |
-
-Use `/swarm` on any supported chat endpoint that also accepts non-streaming requests. Image input requires a vision-capable checkpoint. The [connector guide](docs/connectors.md) lists the precise API and workflow assumptions.
+The frontend discovers OpenAI-compatible chat endpoints and ComfyUI, builds controls for each model and reports backend changes. Your server stays in charge of loading, offloading and GPU allocation.
 
 ## First run
 
-Run the frontend on the machine serving your models. A GPU is optional for the frontend itself. You can also forward your own server ports to loopback.
+Use **Linux, Python 3.12 with venv, and a dedicated [BotFather](https://t.me/BotFather) token**. Run alongside your local APIs or forward them to loopback. The frontend can start before any model is online.
 
 ```bash
 git clone https://github.com/chence08/telegram-ai-frontend.git
 cd telegram-ai-frontend
-python3.12 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-bin/tg-bot check
+scripts/start --shared
 ```
 
-**Check** lists endpoints and model IDs. It works without a Telegram token and sends no generation requests. If a model is missing, see [connecting your own server](docs/connectors.md#custom-endpoints).
+The launcher creates a virtual environment, installs dependencies, verifies the token and starts polling. Enter the token at the hidden prompt. Send the printed `/start` command privately to the bot, then add it to your group and send the printed `/bind@YourBot` command there. Keep [privacy mode](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get) on. After binding, the bot accepts requests only from that group.
 
-1. Create a bot with [BotFather](https://t.me/BotFather). Use a separate token for this frontend.
-2. Run `bin/tg-bot setup` and paste the token at the hidden prompt. Keep the one-time pairing code private.
-3. Run `bin/tg-bot run`. Open the private chat and send the exact `/start` command printed during setup.
-4. Send `/model`, choose the model **and port**, then send a prompt. The bot remembers your selection across restarts.
+Send `/model` to choose a model and port. Try `/ask What can we make with the ingredients in this photo?` with a photo on a vision model. Others can reply to the bot or use `/ask`. Ordinary group chatter is ignored.
 
-For a background service, stop the foreground process first. Run `bin/tg-bot install` once, then use `bin/tg-bot status`, `logs`, `restart` or `disable`. These commands manage only the Telegram process. [Operations and troubleshooting](docs/operations.md) covers upgrades, data storage and recovery.
+**Choose one launch command** after cloning. New installations default to one private chat. Later launches with `scripts/start` reuse the saved mode and settings. Stop the current poller before changing modes.
 
-## Use one group exclusively
-
-1. Pair the operator in a private chat using steps 1–3 above. Add the bot to the intended group. Leave [Telegram privacy mode](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get) on.
-2. Stop the foreground process or run `bin/tg-bot stop`. Run `bin/tg-bot group` on the host. This disables private access and coding tools in the saved configuration.
-3. Start with `bin/tg-bot group-run` or reinstall the stopped service with `bin/tg-bot install`. Send the exact one-time command printed in step 2 **as the paired account or a [binding admin](docs/operations.md#group-only-mode) in the intended group**. Send it directly, with anonymous admin mode off. Wait for the confirmation.
-4. Each member opens `/model`, picks an endpoint and sends `/ask your prompt`. If several bots are present, address commands to the bot, for example `/model@YourBot`. Replies to bot messages also work. Ordinary group chatter is ignored.
-
-Members can send photos, use image and video cards, run `/swarm`, request `/help` and use `/stop` for their own job. To set a seed, tap **Seed → Type a seed** and send `/ask 123456`. Each text request starts fresh. Everyone in the group can see the results. Private history, documents, shell access and coding tools are unavailable. See [group operations](docs/operations.md#group-only-mode) for recovery and limits.
-
-## Private chat walkthrough
-
-- **Chat** — send a message or a photo with a caption. Try `/swarm Compare three ways to cache image thumbnails and recommend one for a laptop`. The swarm uses only that goal, with no chat history or host tools.
-- **Image** — choose FLUX, describe the image, attach a reference if desired and tap **Generate**.
-- **Video** — choose H3 and send a shot description. Tap **Seed → Type a seed** and send `123456`. Change one setting and generate again to compare results.
-- **When a server changes** — the bot reports stable arrivals and departures. Open the picker to choose a different endpoint. It never silently reroutes a conversation.
-
-| Command | Purpose |
+| Launch command | Who can do what |
 | --- | --- |
-| `/model` | Refresh available models and choose a controller |
-| `/status` | Inspect the selected API, available metrics or media queue |
-| `/new` · `/chats` · `/export` | Start, revisit or export conversations |
-| `/settings` · `/effort` | Inspect controls and adjust reasoning settings where supported |
-| `/stop` · `/retry` | Stop local work or retry the previous request |
-| `/help` | List commands for this configuration |
+| `scripts/start` | Pair one private chat on a fresh installation. Coding tools start disabled. |
+| `scripts/start --group` | Use one group with separate member selections, cards and jobs. Plain chat requests start fresh. |
+| `scripts/start --shared` | Share one model, history, settings, queue and media controls across the group. Every member can stop a job, export chat history or delete a conversation. |
+| `scripts/start --shared --voice` | Add English and Mandarin voice notes. Requires FFmpeg with Opus and about 2 GiB free. Review [speech model terms and setup](docs/voice.md). |
+| `scripts/start --check` | Inspect local APIs and model IDs without a token or inference request. |
+| `scripts/start --test` | Install dependencies and run the synthetic test suite without credentials or a GPU. |
 
-## Working on the project
+Append `--service` to a launch command to install a systemd user service. For unattended token input, point `TG_TOKEN_FILE` at a private file outside the checkout. Initial Telegram pairing still requires the intended account. Read [operations](docs/operations.md) for upgrades, permissions and recovery.
 
-Start with the [architecture](docs/architecture.md), [contributor guide](CONTRIBUTING.md) and [agent instructions](AGENTS.md). Run `scripts/check` for the offline suite. No Telegram credentials, model weights, CUDA runtime or running servers are required.
+## In the group
 
-This alpha includes a Telegram frontend, an optional coding agent and a small parallel task runner. Model weights, GPU launchers, full external swarm services and private configuration stay with the operator.
+| Try this | What happens |
+| --- | --- |
+| `/voice`, then reply with a recording | A local CPU worker transcribes up to two minutes. The model replies in English or Mandarin with full text and a spoken answer. Long answers get a shorter audio version. |
+| `/voice Explain eclipses in two sentences` | Receive both text and a voice note for a typed question. |
+| `/settings` · `/effort` · `/thinking` | Adjust the active model and choose whether to display any reasoning the backend streams. |
+| `/swarm Compare three ways to store image thumbnails` | A planner splits the goal, up to four workers run in parallel, and a writer combines the reports. |
+| `/status` · `/stop` · `/retry` | Inspect the queue, stop the current turn or rerun the last prompt. Queued follow-ups run in order. |
+| `/new` · `/chats` · `/compact` · `/export` | Start, switch, trim or export a conversation. Group exports are visible to everyone. |
+| `/delete` → **Delete** | Clear a local conversation, including transcripts, retry state and unsent replies. Messages already in Telegram stay there. |
+
+Shared groups retain up to eight conversations in memory. Long replies arrive in numbered parts. The frontend filters raw DeepSeek tool markup, retries formatting failures as plain text and keeps the controls on the final part.
+
+## Plug in a backend
+
+| Backend | What the frontend uses |
+| --- | --- |
+| DeepSeek, GLM and Qwen | OpenAI-compatible chat APIs with model-specific effort and template settings |
+| Other chat models | A generic profile, with optional overrides for compatible fine-tunes |
+| FLUX.3 Klein | ComfyUI image generation and editing with references, size, steps, batch and seed |
+| MiniMax H3 | ComfyUI video with duration, audio, seed, Turbo and optional LoRA strength |
+
+```bash
+scripts/start --shared --voice --endpoint http://127.0.0.1:9000/v1 --comfy http://127.0.0.1:8188 --h3-lora my-style.safetensors
+```
+
+Use loader filenames as listed by ComfyUI. On the H3 card, tap **Seed → Type a seed**, then send `/ask 123456`. See [connectors](docs/connectors.md) for graph requirements, GPU discovery, extra endpoints and aliases. When an endpoint disappears, the bot keeps the selection and lets the group choose what to do next.
+
+**Optional tools** require a [trusted local tool API](docs/tools.md). Add `--tools-url http://127.0.0.1:8400/tools` to a group launch to expose supported search, page reading, web image, browsing, sandboxed code and swarm coordination functions. Enforce permissions and isolation in that service. Review [security and privacy](SECURITY.md) first. The frontend works without a tool service.
+
+## For maintainers and agents
+
+Start with [AGENTS.md](AGENTS.md), [architecture](docs/architecture.md) and [contributing](CONTRIBUTING.md). The [release checklist](docs/operations.md#release-checks) exercises startup through a loopback Telegram fixture. Model weights, operator credentials, GPU launchers and external service implementations stay outside this repository.

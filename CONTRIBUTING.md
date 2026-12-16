@@ -5,14 +5,16 @@ Keep changes focused on the frontend. A useful first contribution is a small fix
 ## Development
 
 ```bash
-python3.12 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt ruff
-scripts/check
-.venv/bin/ruff check frontend tests
-.venv/bin/ruff format --check frontend tests
+scripts/start --test
+.venv/bin/python tests/smoke_start.py
+.venv/bin/python -m pip install ruff
+.venv/bin/ruff check frontend tests scripts/install-voice
+.venv/bin/ruff format --check frontend tests scripts/install-voice
 ```
 
 Tests use temporary homes, mocked transports and synthetic messages. Use `PYTHONPATH=frontend .venv/bin/python -m unittest discover -s tests -p test_connectors.py` to run just the connector tests. See [operations](docs/operations.md) for the optional manual smoke test.
+
+The smoke test uses local HTTP fixtures and a temporary home. For voice, see [speech checks](docs/voice.md) and the [release checklist](docs/operations.md#release-checks). Keep all live credentials outside the checkout. Document changes to the default permissions or the public flags in the README and security guide.
 
 ## Extending a connector
 
@@ -24,7 +26,7 @@ Tests use temporary homes, mocked transports and synthetic messages. Use `PYTHON
 ## Review checklist
 
 - Does an offline server leave the frontend responsive? Can a stale button target the wrong endpoint?
-- Are updates confined to the paired user or single authorized group? Do member actions stay isolated? Are captions and errors safely escaped and bounded?
+- Are updates confined to the paired user or single authorized group? Do separate controls stay isolated and shared controls work across senders? Are captions and errors safely escaped and bounded?
 - Do tests cover cancellation, errors and queue ownership as well as successful responses?
 - Does the change keep credentials, logs, sessions, model weights and machine-specific identifiers out of Git?
 

@@ -2,7 +2,11 @@
 
 ## Startup and upgrades
 
-Use Python 3.12 on Linux. Start with the [first run](../README.md#first-run). The launcher resolves the checkout relative to itself. `TG_PY` overrides the default `.venv/bin/python`. `TG_CODE_DIR` overrides the private configuration directory. Set both before installing the service if required.
+Use Python 3.12 on Linux. Start with the [first run](../README.md#first-run). The launcher resolves the checkout relative to itself. `TG_PY` overrides the default `.venv/bin/python`. `TG_CODE_DIR` overrides the private configuration directory. Set both before installing the service if required. `scripts/start` uses `PYTHON` to select the interpreter for creating its own virtual environment. It reuses that environment until the requirements file changes. Run `scripts/start --help` for flags.
+
+For a new trusted group with speech, run `scripts/start --shared --voice --service` in a terminal. A one-time private proof establishes the owner. The launcher then prints the group command and starts the user service, which waits for that command. Keep a dedicated token per deployment. If you use `TG_TOKEN_FILE`, point it at a mode-0600 file outside the checkout. The configuration directory and optional `TG_SPEECH_DIR` must be private.
+
+For an existing paired account, `scripts/start --shared` can enroll a group directly. For an already bound group, the same command enables shared state on that exact group. `scripts/start --group` restores separate controls and turns voice off. The explicit tools grant persists unless you pass `--no-tools`. Use `--no-voice` to turn off speech without removing weights. Stop the existing poller before changing settings. Append `--service` when resuming as a service.
 
 | Action | Command |
 | --- | --- |
@@ -14,19 +18,51 @@ Use Python 3.12 on Linux. Start with the [first run](../README.md#first-run). Th
 | Apply configuration changes | `bin/tg-bot restart` |
 | Stop polling and disable automatic startup | `bin/tg-bot disable` |
 
-Only one poller can use a token. Stop the foreground bot before using systemd. The user service follows the user manager's lifetime. Reinstall after moving the checkout or changing the environment path. Re-running setup resets the paired chat. Keep the same trusted owner or use a fresh OS account and state for a new owner.
+Only one poller can use a token. A per-directory lock prevents concurrent setup and polling on the same configuration. Different directories do not share that lock. Stop the foreground bot before using systemd. The user service follows the user manager's lifetime. Reinstall after moving the checkout or changing the environment path. Re-running setup resets the paired chat. Keep the same trusted owner or use a fresh OS account and state for a new owner.
+
+If you are upgrading an experimental installation with a pre-existing `tools_group_id`, add its trusted `group_tools_url` to the private TOML before launching. To disable the old grant, remove `tools_group_id`, `group_tools_url` and `tools_namespace` together. Run `scripts/start --shared --voice` to enable speech explicitly.
 
 For upgrades, save the current commit ID and back up private state outside the checkout. Wait for the queue to drain. Test a clean checkout, stop the old frontend, install dependencies and run `scripts/check` and `bin/tg-bot check` before enabling the new service. To roll back, stop the new process and start the previous checkout with its original environment and compatible state. Leave model servers alone throughout.
 
 ## Group-only mode
 
-Follow [the group setup steps](../README.md#use-one-group-exclusively). Stop the process before running `bin/tg-bot group`. A running process holds its previous policy in memory. Reinstall the stopped service to pin its launcher to `group-run`, which refuses a private configuration. Keep the Telegram token, owner ID, binding hash and group ID in the private configuration directory.
+Use [the launch commands](../README.md#first-run) for normal setup. For manual enrollment, stop the private bot after pairing, run `bin/tg-bot group` and start `bin/tg-bot group-run`. The group runner rejects private configurations. Reinstall a stopped service after changing mode so its launcher matches the saved policy.
 
 - **Binding admins** are optional. With the service stopped, set `bind_admin_ids` in the private TOML file to a list of positive Telegram user IDs. The default is `[]`. Restart the service. Each listed account can use the same one-time command as the owner. The first successful binding consumes the code for everyone. This grants no Telegram moderation rights, private access or ability to change the bound group. To revoke a pending delegation, remove the ID while stopped and restart.
 - **Before binding** the bot is silent except for a successful enrollment. If you lose the command, stop the service, run `bin/tg-bot group` again and start it. The previous code expires.
 - **After binding** verify that `/model@YourBot` works in the group and that the same command in a private chat is ignored. The group has its own menu. The model picker shows the most recent discovery snapshot. Allow around 20 seconds after a backend starts.
-- **To replace a group** stop the service and back up the TOML file privately. Remove `group_id`, `bind_hash` and `group_only` together while stopped. Keep the paired owner and token. Run `bin/tg-bot group` immediately, then `bin/tg-bot group-run` or reinstall the service and repeat enrollment. A group upgrade that changes the numeric ID also requires enrollment. Never run a private poller during recovery.
-- **Capacity and state** one worker processes up to 12 waiting jobs, with at most one outstanding job per sender. The last 128 member sessions are held in memory. Restarting clears selections, cards and jobs. Only the shared polling offset is stored in `group-offset` beside the configuration. Private sessions stay separate. A running chat request may finish on the server after cancellation. The client drops its answer.
+- **Replacing a group** requires fresh enrollment, including after a migration to a different numeric ID. Stop the poller. Use a fresh private `TG_CODE_DIR` and repeat `scripts/start --shared` or `scripts/start --group` with the same dedicated token. Reapply trusted endpoint and tool options. Never copy old group IDs, tool grants, namespaces, controls or offsets. Retire the old private configuration securely.
+- **Separate mode** holds up to 128 member controllers in memory with one outstanding job per sender. Base chat turns start fresh. Opting into a group tool service also enables per-member chat history and advanced controls. The external swarm workspace is group-wide.
+- **Shared mode** allows up to 12 waiting jobs. `/stop` cancels the current one. `/delete` opens the conversation picker. Deleting the current chat cancels its pending turns and discards local transcripts, retry state and unsent deliveries. It leaves Telegram posts intact. Up to eight conversations with 12 recent exchanges each are held in memory. Actual context sent to the model can be shorter.
+- **Persistent settings** live in `group-controls.json` alongside `group-offset`. They include the group ID, selected model key, reasoning preferences and tool choices. A restart clears chats, pending work and media cards. The user service never stores tokens in its unit file.
+
+## Backend stop hook
+
+After your own launcher stops a model, it can call the following command to clear an active group frontend. Use the same OS account that owns the systemd user unit.
+
+```bash
+/path/to/telegram-ai-frontend/bin/tg-bot forget
+```
+
+The hook checks the unit's active state and group runner, then restarts the frontend's control group, including any speech workers. It leaves inactive services stopped and refuses private runners. A nonzero exit means cleanup was not confirmed. Set `TG_KEEP_CHATS=1` to skip cleanup. The hook also honors `DS_KEEP_CHATS=1` when `TG_KEEP_CHATS` is unset. For a `ds-server` wrapper, put the hook in its explicit `stop` path. Keep the restart or model-switch path separate if conversations should continue.
+
+This is an explicit opt-in. Discovery and model load or unload events never trigger deletion. For a foreground group bot, stop and relaunch the process to clear its memory. This does not remove saved private agent chats, external tool data, GPU server logs, or Telegram messages.
+
+## Release checks
+
+```bash
+scripts/start --test
+.venv/bin/python tests/smoke_start.py
+scripts/start --check
+```
+
+The first command installs dependencies and runs the offline suite. The second starts temporary loopback fixtures and launches a new shared bot in a disposable home. It verifies pairing, the group boundary, model discovery and multipart delivery. The third reads your configured API catalogs. No real Telegram messages or inference requests are sent.
+
+For the optional speech check, first [install the speech assets](voice.md). Run the following with the path to that trusted installation. This test uses the actual speech worker and a local fixture for Telegram and the chat model.
+
+```bash
+TG_SPEECH_DIR="$HOME/.local/share/telegram-ai-frontend/speech-v1" .venv/bin/python tests/smoke_start.py --voice
+```
 
 ## Private smoke test
 

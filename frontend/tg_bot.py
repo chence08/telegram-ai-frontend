@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Telegram front end for the local coding agents (DeepSeek Code / GLM Code / any OpenAI-compatible chat endpoint).
 
-Private mode pairs one user. Group mode uses a separate inference-only handler. It reuses the ds/glm agent core: same tools,
+Private mode pairs one user. Group mode uses a separate controller with optional group tools. It reuses the ds/glm agent core: same tools,
 permission prompts, sessions (separate per profile), so chats move freely between Telegram and the terminal.
 
 Performance and Telegram limits come first:
@@ -22,6 +22,7 @@ import argparse
 import asyncio
 import base64
 import collections
+import fcntl
 import getpass
 import itertools
 import json
@@ -29,6 +30,7 @@ import os
 import queue
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import threading
@@ -36,6 +38,7 @@ import time
 import tomllib
 import traceback
 import urllib.parse
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -46,7 +49,7 @@ import tg_comfy
 import tg_render as R
 from discovery import Catalog, Changes, local_base, model_key
 from team import run_team
-from telegram_io import TG, MsgRef, Outbox, kb, log, poll_forever
+from telegram_io import TG, MsgRef, Outbox, TGError, kb, log, poll_forever
 from tg_render import esc
 from views import TODO_ICONS, LiveLog, RunView, StreamView, TgConsole, diff_text
 
@@ -64,6 +67,20 @@ MODE_ICON = {"default": "🔐", "acceptEdits": "✍️", "plan": "🗺", "bypass
 
 
 # ============================================================================================ config
+@contextmanager
+def exclusive_config():
+    """Serialize access-policy changes and polling for this configuration."""
+    CONF_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (CONF_DIR / ".poller.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(
+                "This configuration is in use. Stop its frontend before changing access or starting another poller."
+            )
+        yield
+
+
 def load_conf() -> dict:
     c = {
         "token": "",
@@ -1654,26 +1671,27 @@ class Bot:
     # ---- clean deletes ---------------------------------------------------------------------------
     @staticmethod
     def shred(path: Path) -> bool:
-        """Overwrite with zeros, then unlink (on SSDs this is best effort; the file is gone either way)."""
+        """Best-effort overwrite for ordinary files. Never write through links."""
         try:
-            n = path.stat().st_size
-            with open(path, "r+b", buffering=0) as f:
-                while n > 0:
-                    k = min(n, 1 << 20)
-                    f.write(b"\0" * k)
-                    n -= k
-                os.fsync(f.fileno())
-            path.unlink()
-            return True
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                with os.fdopen(os.open(path, flags), "wb", buffering=0) as f:
+                    opened = os.fstat(f.fileno())
+                    if os.path.samestat(info, opened) and opened.st_nlink == 1:
+                        left = opened.st_size
+                        while left > 0:
+                            left -= f.write(bytes(min(left, 1 << 20)))
+                        os.fsync(f.fileno())
         except FileNotFoundError:
             return False
-        except OSError as e:
-            log("could not shred a file:", e)
-            try:
-                path.unlink()
-                return True
-            except OSError:
-                return False
+        except OSError as exc:
+            log("Local overwrite failed", type(exc).__name__)
+        try:
+            path.unlink()
+            return True
+        except OSError:
+            return False
 
     def forget_memory(self):
         """Drop everything about the current conversation that lives only in this process."""
@@ -1815,32 +1833,39 @@ def setup():
     )
 
 
+def check_endpoints(cfg):
+    with httpx.Client(timeout=httpx.Timeout(3, connect=0.6), trust_env=False) as http:
+        models = Catalog(cfg, http).refresh()
+    for model in models:
+        name = model["id"]
+        profile = model.get("kind") or cfg.get("profiles", {}).get(name, core.profile_for(name))
+        print(f"{profile:10} {model['base']}   {name!r}")
+    if not models:
+        print("No compatible local API detected. Check the server or endpoint configuration.")
+
+
 def main():
     os.umask(0o077)
     ap = argparse.ArgumentParser(prog="tg_bot.py")
     ap.add_argument("cmd", choices=["run", "setup", "check", "group", "group-run"])
     args = ap.parse_args()
     if args.cmd == "check":
-        cfg = load_conf()
-        with httpx.Client(timeout=httpx.Timeout(3, connect=0.6), trust_env=False) as http:
-            models = Catalog(cfg, http).refresh()
-        for model in models:
-            name = model["id"]
-            profile = model.get("kind") or cfg.get("profiles", {}).get(name, core.profile_for(name))
-            print(f"{profile:10} {model['base']}   {name!r}")
-        if not models:
-            print("No compatible local API detected. Check the server or endpoint configuration.")
+        check_endpoints(load_conf())
         return
-    if args.cmd == "setup":
-        return setup()
-    cfg = load_conf()
-    if args.cmd == "group":
-        group_mode.enroll(cfg, save_conf)
-    elif cfg["group_only"] or args.cmd == "group-run":
-        group_mode.GroupBot(cfg, save_conf, CONF_DIR / "group-offset").run()
-    else:
-        Bot().run()
+    with exclusive_config():
+        if args.cmd == "setup":
+            return setup()
+        cfg = load_conf()
+        if args.cmd == "group":
+            group_mode.enroll(cfg, save_conf)
+        elif cfg["group_only"] or args.cmd == "group-run":
+            group_mode.GroupBot(cfg, save_conf, CONF_DIR / "group-offset").run()
+        else:
+            Bot().run()
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (TGError, httpx.HTTPError) as exc:
+        sys.exit(f"Startup request failed ({type(exc).__name__}). Check credentials and connectivity.")

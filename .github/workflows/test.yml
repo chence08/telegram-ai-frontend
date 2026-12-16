@@ -14,6 +14,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: python -m pip install -r requirements.txt ruff
-      - run: ruff check frontend tests
-      - run: PYTHON=python scripts/check
+      - run: python -m pip install ruff
+      - run: ruff check frontend tests scripts/install-voice
+      - run: PYTHON=python scripts/start --test
+      - run: .venv/bin/python tests/smoke_start.py

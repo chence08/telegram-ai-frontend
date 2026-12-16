@@ -1,4 +1,4 @@
-# Copy this outside the repository before setup. Setup adds the token and pairing fields.
+# Copy this outside the repository before setup. scripts/start adds secrets, owner proof and group grants.
 # Chat endpoints include /v1. The ComfyUI API uses its root URL.
 default_endpoint = "http://127.0.0.1:8011/v1"
 endpoints = ["http://127.0.0.1:8010/v1", "http://127.0.0.1:8000/v1", "http://127.0.0.1:8001/v1"]
@@ -15,6 +15,12 @@ flux3_model = "flux3-image-klein-bf16.safetensors"
 h3_model = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
 # Leave empty to hide the optional adapter controls. Turbo is separate.
 h3_lora = ""
+
+# Optional trusted users who can redeem the one-time group code. Keep real IDs out of Git.
+bind_admin_ids = []
+# Use scripts/start --shared for shared controls. Add --voice for local speech.
+# Use --tools-url http://127.0.0.1:8400/tools only with a trusted group service.
+# The launcher creates the exact group grants and a unique tools namespace when binding.
 
 # Enable only under a dedicated, trusted OS account. Read SECURITY.md first.
 coding_tools = false

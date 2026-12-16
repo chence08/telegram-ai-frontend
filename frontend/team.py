@@ -1,4 +1,4 @@
-"""Small, tool-free swarm for any selected chat endpoint. No server lifecycle or shared database."""
+"""Small swarm with an optional group worker for any selected chat endpoint. No server lifecycle or shared database."""
 
 from __future__ import annotations
 
@@ -6,25 +6,32 @@ import asyncio
 import json
 
 import httpx
+from tool_protocol import FINAL, INCOMPLETE, has_protocol
 
 
-async def run_team(base, model, goal, cancel, progress, *, transport=None):
-    """Plan, gather independent reports, then synthesize. Only the goal and reports leave this process."""
+async def run_team(base, model, goal, cancel, progress, *, transport=None, worker=None, options=None):
+    """Plan, gather independent reports, then synthesize. The planner and writer never receive tools."""
     async with httpx.AsyncClient(
         base_url=base, timeout=httpx.Timeout(300, connect=5), trust_env=False, transport=transport
     ) as client:
 
-        async def ask(role, text):
+        async def ask(role, text, *, retry=True):
             r = await client.post(
                 "/chat/completions",
                 json={
                     "model": model,
                     "messages": [{"role": "system", "content": role}, {"role": "user", "content": text}],
                     "stream": False,
+                    **(options or {}),
                 },
             )
             r.raise_for_status()
-            reply = r.json()["choices"][0]["message"]["content"]
+            msg = r.json()["choices"][0]["message"]
+            reply = msg.get("content")
+            if msg.get("tool_calls") or has_protocol(reply):
+                if retry and not cancel.is_set():
+                    return await ask(FINAL + "\n" + role, text, retry=False)
+                return INCOMPLETE
             if not isinstance(reply, str) or not reply.strip():
                 raise ValueError("No text in agent reply")
             return reply.strip()
@@ -50,12 +57,14 @@ async def run_team(base, model, goal, cancel, progress, *, transport=None):
             async with asyncio.TaskGroup() as group:
                 jobs = [
                     group.create_task(
-                        ask(
+                        worker(f"Goal: {goal}\nTask: {t[:2000]}", i)
+                        if worker
+                        else ask(
                             "Answer only the assigned task. You have no tools.",
                             f"Goal: {goal}\nTask: {t[:2000]}",
                         )
                     )
-                    for t in tasks
+                    for i, t in enumerate(tasks)
                 ]
             progress("Combining reports")
             reports = "\n\n".join(j.result()[:8000] for j in jobs)

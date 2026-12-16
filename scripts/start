@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# A clean checkout requires only Python 3.12 with venv and a trusted package index.
+set -euo pipefail
+umask 077
+cd "$(dirname "$(readlink -f "$0")")/.."
+python_cmd="${PYTHON:-}"
+if [[ -z "$python_cmd" ]]; then
+  if command -v python3.12 >/dev/null; then python_cmd=python3.12; else python_cmd=python3; fi
+fi
+if [[ ! -x .venv/bin/python ]]; then
+  "$python_cmd" -c 'import sys; assert sys.version_info >= (3, 12), "Install Python 3.12 with venv or set PYTHON"'
+  "$python_cmd" -m venv .venv
+fi
+py="$PWD/.venv/bin/python"
+"$py" -c 'import sys; assert sys.version_info >= (3, 12), "Use a Python 3.12+ virtual environment"'
+# Install once per requirements change. Subsequent launches work without a package index.
+if ! cmp -s requirements.txt .venv/.frontend-requirements || ! "$py" -c 'import httpx, markdown_it, prompt_toolkit, psutil, rich' 2>/dev/null; then
+  if ! "$py" -m pip --version >/dev/null 2>&1; then "$py" -m ensurepip; fi
+  "$py" -m pip install --disable-pip-version-check -r requirements.txt
+  "$py" -m pip check
+  cp requirements.txt .venv/.frontend-requirements
+fi
+exec "$py" frontend/bootstrap.py "$@"

@@ -2,7 +2,7 @@
 
 ## Custom endpoints
 
-The default probes cover the reference ports below. To configure an installation **before pairing**, copy the example once. If you've already paired, edit the existing private file in place and keep its token and chat fields.
+Use `scripts/start --check --endpoint http://127.0.0.1:9000/v1` for a temporary check. Repeat `--endpoint` for multiple chat servers and `--comfy` for media servers. Passing these flags to a normal launch replaces the corresponding configured URL list. GPU hints remain enabled unless you set `detect_gpu = false`. The default probes cover the reference ports below. To configure an installation **before pairing**, copy the example once. If you've already paired, edit the existing private file in place and keep its token and chat fields.
 
 ```bash
 install -d -m 700 ~/.config/telegram-ai-frontend
@@ -31,7 +31,7 @@ Run `bin/tg-bot check` after editing and restart the frontend to apply changes. 
 | `glm-server` | 8010 | `glm` · GLM 5.3 Flash. Sends reasoning effort and the clear-thinking flag. |
 | `swarm` | 8000 or 8001 | `qwen` · Qwen4. Defaults to the server template. Explicit effort values are off, low, high and xhigh. |
 
-These command names describe one workstation. The bot calls HTTP endpoints directly. On that installation, port 8000 is a recorder in front of port 8001. The two entries share weights. Requests through 8000 can be retained in the recorder's database.
+These are examples of server launchers. The bot calls HTTP endpoints directly. A proxy and its upstream can expose the same model ID on different ports. They remain distinct choices because a proxy can record requests or apply different policies.
 
 1. The server advertises `{"data":[{"id":"my-model","max_model_len":32768}]}` at `GET /v1/models`. The context length is optional.
 2. The frontend matches `deepseek`, `glm` or `qwen` in the ID, ignoring case. Exact `profiles` overrides win. The `generic` fallback omits model-specific template kwargs. Use that override if a compatible server rejects specialized fields.

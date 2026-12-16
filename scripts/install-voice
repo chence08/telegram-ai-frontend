@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Install the optional CPU speech runtime or verify it without using Telegram."""
+
+import argparse
+import fcntl
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import urllib.request
+import venv
+from pathlib import Path
+
+# This entry point can run independently of the bot's Python environment.
+if __name__ == "__main__" and (python := os.environ.pop("PYTHON", None)):
+    os.execvp(python, [python, "-I", __file__, *sys.argv[1:]])
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "frontend"))
+import group_voice as voice  # noqa: E402
+
+BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
+PACKAGES = ("numpy==2.5.5", "sherpa-onnx-core==2.0.4", "sherpa-onnx==2.0.4")
+MODELS = (
+    ("asr", voice.ASR, 163002883, "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e"),
+    ("tts", voice.TTS, 364855331, "b78e1ac42b852e839cceaafbe88f66806bf5860992d1d7b9a3f2ad1198427aed"),
+)
+
+
+def verified(path, size, digest):
+    if not path.is_file() or path.stat().st_size != size:
+        return False
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest() == digest
+
+
+def fetch(path, url, size, digest):
+    """Resume an incomplete transfer, validating the whole archive before publication."""
+    if verified(path, size, digest):
+        return
+    partial = path.with_suffix(".part")
+    offset = partial.stat().st_size if partial.exists() else 0
+    headers = {"Range": f"bytes={offset}-"} if 0 < offset < size else {}
+    print(f"Downloading {path.name}…", flush=True)
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=90) as response:
+        if response.status == 206:
+            if not headers or response.headers.get("Content-Range") != f"bytes {offset}-{size - 1}/{size}":
+                raise ValueError(f"Invalid download range for {path.name}")
+        else:
+            offset = 0
+        with partial.open("ab" if offset else "wb") as stream:
+            while chunk := response.read(1024 * 1024):
+                if stream.tell() + len(chunk) > size:
+                    raise ValueError(f"Unexpected download size for {path.name}")
+                stream.write(chunk)
+    if partial.stat().st_size < size:
+        raise ValueError(f"Incomplete download for {path.name}. Rerun to resume.")
+    if not verified(partial, size, digest):
+        partial.unlink()
+        raise ValueError(f"SHA-256 mismatch for {path.name}. Check the upstream release.")
+    partial.replace(path)
+
+
+def unpack(archive, target):
+    """Only publish a complete model tree. Never unpack links or special files."""
+    with tempfile.TemporaryDirectory(dir=target.parent) as folder, tarfile.open(archive, "r|bz2") as tar:
+        for entry in tar:
+            parts = Path(entry.name).parts
+            if not parts or parts[0] != target.name or ".." in parts or not (entry.isdir() or entry.isfile()):
+                raise ValueError("Unexpected archive entry")
+            tar.extract(entry, folder, filter="data")
+        tree = Path(folder) / target.name
+        if not tree.is_dir():
+            raise ValueError("Missing model directory")
+        tree.rename(target)
+
+
+def install(root):
+    env = root / "env"
+    if not (env / "bin/pip").is_file():
+        venv.create(env, with_pip=True, symlinks=True)
+    subprocess.run(
+        [
+            env / "bin/python",
+            "-I",
+            "-m",
+            "pip",
+            "--disable-pip-version-check",
+            "install",
+            "--only-binary=:all:",
+            *PACKAGES,
+        ],
+        check=True,
+    )
+    models = root / "models"
+    models.mkdir(exist_ok=True)
+    for kind, name, size, digest in MODELS:
+        archive = models / (name + ".tar.bz2")
+        fetch(archive, f"{BASE}/{kind}-models/{archive.name}", size, digest)
+        target = models / name
+        if not target.is_dir():
+            print(f"Extracting {name}…", flush=True)
+            unpack(archive, target)
+
+
+def check():
+    if not voice.available():
+        raise ValueError("Missing speech runtime or models. Run scripts/install-voice first.")
+    cancel = threading.Event()
+    for lang, phrase in [("en", "What is the capital of France?"), ("zh", "中国的首都是哪里？")]:
+        print(f"Testing {lang} speech synthesis, Opus encoding and recognition…", flush=True)
+        audio = voice.synthesize_text(phrase, lang, cancel)
+        text, detected = voice.transcribe(audio, cancel)
+        if not text or detected != lang:
+            raise ValueError(f"Failed {lang} voice round trip. Check the speech models and FFmpeg.")
+    print("Local English and Mandarin voice checks passed.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Offline smoke test only")
+    args = parser.parse_args()
+    if sys.version_info < (3, 12):
+        parser.error("Use PYTHON=python3.12 scripts/install-voice")
+    os.umask(0o077)
+    if not shutil.which("ffmpeg") or "libopus" not in subprocess.check_output(
+        [voice.FFMPEG[0], "-hide_banner", "-encoders"], text=True
+    ):
+        parser.error("Install FFmpeg with the libopus encoder and put it on PATH.")
+    if not args.check:
+        print("Review the model licenses in docs/voice.md before deployment.", flush=True)
+        voice.ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (voice.ROOT / ".install.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            install(voice.ROOT)
+    check()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError, voice.SpeechError) as exc:
+        sys.exit(f"Voice setup failed ({type(exc).__name__}) — {exc}")

@@ -111,6 +111,8 @@ def _table(tokens, i: int) -> tuple[str, int]:
         i += 1
     n = max((len(r) for r in rows), default=0)
     widths = [max((len(r[k]) if k < len(r) else 0) for r in rows) for k in range(n)]
+    # A single wide cell must not pad every other row out to thousands of spaces.
+    widths = [min(w, 64) for w in widths]
     lines = []
     for ri, r in enumerate(rows):
         lines.append(" │ ".join((r[k] if k < len(r) else "").ljust(widths[k]) for k in range(n)).rstrip())
@@ -289,3 +291,85 @@ def tail(md: str, limit: int = DRAFT) -> str:
             fence = None
     body = md[cut:]
     return ("…\n" + (fence[1] + "\n" if fence else "") + body) if body else md[-200:]
+
+
+def text_pages(text: str, limit: int = 3500) -> list[str]:
+    """Lossless UTF-16-aware cuts, preferring paragraphs, lines and words."""
+    if limit < 2:
+        raise ValueError("A page must hold at least one Unicode scalar.")
+    pages = []
+    start = 0
+    while start < len(text):
+        part = text[start : start + limit]
+        if u16(part) > limit:
+            part = part.encode("utf-16-le")[: 2 * limit].decode("utf-16-le", "ignore")
+        if start + len(part) < len(text):
+            for sep in ("\n\n", "\n", " "):
+                cut = part.rfind(sep, len(part) * 3 // 5)
+                if cut >= 0:
+                    part = part[: cut + len(sep)]
+                    break
+        pages.append(part)
+        start += len(part)
+    return pages
+
+
+def answer_pages(md: str, limit: int = 3500) -> list[str]:
+    """Render once so list numbering and tables cannot grow after the split.
+
+    The renderer emits a limited HTML vocabulary, with every literal angle bracket
+    escaped. Track that vocabulary across boundaries and restore formatting on
+    each page. The visible payload can be reassembled without losing a character.
+    """
+    source = render(md)
+    visible = strip_tags(source)
+    if not visible.strip():
+        visible = md if md.strip() else "No text returned."
+        source = esc(visible)
+    if u16(visible) <= limit and source.count("<") <= 160:
+        return [source]
+    stops = iter(len(s) for s in text_pages(visible, limit))
+    left = next(stops)
+    pages, opened, emitted, buf = [], [], [], []
+    entities = 0
+
+    def flush():
+        nonlocal entities
+        if buf:
+            pages.append("".join(buf) + "".join(close for _, close in reversed(emitted)))
+            buf.clear()
+        emitted.clear()
+        entities = 0
+
+    for match in re.finditer(r"<[^>]*>|[^<]+", source):
+        token = match.group()
+        if token.startswith("</"):
+            opened.pop()
+            continue
+        if token.startswith("<"):
+            name = token[1:-1].split()[0]
+            opened.append((token, f"</{name}>"))
+            continue
+        text = html.unescape(token)
+        pos = 0
+        while pos < len(text):
+            if not left:
+                flush()
+                left = next(stops)
+            if entities + len(opened) > 85:
+                flush()
+            common = 0
+            for a, b in zip(opened, emitted):
+                if a != b:
+                    break
+                common += 1
+            buf.extend(end for _, end in reversed(emitted[common:]))
+            buf.extend(begin for begin, _ in opened[common:])
+            entities += len(opened) - common
+            emitted[:] = opened
+            n = min(left, len(text) - pos)
+            buf.append(esc(text[pos : pos + n]))
+            pos += n
+            left -= n
+    flush()
+    return pages

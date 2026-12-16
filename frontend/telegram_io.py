@@ -119,10 +119,15 @@ class Windows:
 class MsgRef:
     """A chat message that may not exist yet: the sender fills in the id when the send goes out."""
 
-    __slots__ = ("id", "dead")
+    __slots__ = ("id", "dead", "scope", "finalized")
 
-    def __init__(self, mid: int | None = None):
-        self.id, self.dead = mid, False
+    def __init__(self, mid: int | None = None, *, scope=None):
+        self.id, self.dead, self.scope = mid, False, scope
+        self.finalized = False
+
+    @property
+    def expired(self):
+        return self.scope is not None and self.scope.is_set()
 
 
 class Outbox(threading.Thread):
@@ -147,8 +152,22 @@ class Outbox(threading.Thread):
         self.stats = collections.Counter()
 
     # ---- producers (any thread) ---------------------------------------------------------------
+    def discard(self, scope):
+        """Drop unsent data locally. An in-flight operation may finish but cannot retry."""
+        with self.cv:
+            scope.set()
+            self.q = collections.deque(op for op in self.q if not op["ref"].expired)
+            self.cv.notify()
+
+    def _requeue(self, *ops):
+        # Called under cv, including after network I/O where a chat may have been deleted.
+        self.q.extendleft(op for op in reversed(ops) if not op["ref"].expired)
+        self.cv.notify()
+
     def _put(self, op):
         with self.cv:
+            if op["ref"].expired:
+                return
             self.q.append(op)
             self.cv.notify()
 
@@ -161,6 +180,8 @@ class Outbox(threading.Thread):
 
     def edit(self, ref: MsgRef, html: str, markup=None):
         with self.cv:
+            if ref.expired or ref.finalized:
+                return
             for op in reversed(self.q):  # merge into a pending send/edit of the same message
                 if op["ref"] is ref and op["op"] in ("send", "edit"):
                     op["text"], op["markup"] = html, markup
@@ -168,11 +189,42 @@ class Outbox(threading.Thread):
             self.q.append({"op": "edit", "ref": ref, "text": html, "markup": markup, "tries": 0})
             self.cv.notify()
 
+    def answer(self, live, pages, markup, reply_to):
+        """Commit the full answer in one queue operation. Never interleave another turn."""
+        total = len(pages)
+        ops = []
+        for number, body in enumerate(pages, 1):
+            header = f"<b>Part {number}/{total}</b>\n\n" if total > 1 else ""
+            ops.append(
+                dict(
+                    op="edit" if number == 1 else "send",
+                    ref=live if number == 1 else MsgRef(scope=live.scope),
+                    text=header + body,
+                    markup=markup if number == total else None,
+                    reply_to=reply_to,
+                    tries=0,
+                    part=f"{number}/{total}",
+                )
+            )
+        with self.cv:
+            if live.expired or live.finalized:
+                return
+            live.finalized = True
+            # If progress has not left the queue, send the first page directly.
+            for op in list(self.q):
+                if op["ref"] is live and op["op"] in ("send", "edit"):
+                    if op["op"] == "send":
+                        ops[0]["op"] = "send"
+                    self.q.remove(op)
+            self.q.extend(ops)
+            self.cv.notify()
+        log("Answer queued", total, "parts", sum(R.vis_len(page) for page in pages), "units")
+
     def delete(self, ref: MsgRef):
         self._put({"op": "delete", "ref": ref, "tries": 0})
 
-    def document(self, name: str, data: bytes, caption: str = ""):
-        self.media("sendDocument", "document", name, data, caption)
+    def document(self, name: str, data: bytes, caption: str = "", *, scope=None):
+        self.media("sendDocument", "document", name, data, caption, scope=scope)
 
     def media(
         self,
@@ -183,9 +235,11 @@ class Outbox(threading.Thread):
         caption: str = "",
         markup=None,
         extra: dict | None = None,
+        *,
+        scope=None,
     ) -> MsgRef:
         """sendPhoto / sendVideo / sendDocument with an HTML caption (max 1024 characters)."""
-        ref = MsgRef()
+        ref = MsgRef(scope=scope)
         self._put(
             {
                 "op": "media",
@@ -253,14 +307,16 @@ class Outbox(threading.Thread):
                 else:
                     self._draft(item)
             except httpx.HTTPError as e:
-                log("telegram network error:", e)
+                log("telegram network error:", type(e).__name__)
                 if kind == "msg" and item["tries"] < 6:
                     item["tries"] += 1
                     with self.cv:
-                        self.q.appendleft(item)
+                        self._requeue(item)
                 time.sleep(min(8, 0.5 * 2 ** (item["tries"] if kind == "msg" else 1)))
-            except Exception:  # noqa: BLE001
-                log("outbox error:", traceback.format_exc())
+            except Exception as exc:
+                log("outbox error:", type(exc).__name__)
+            finally:
+                del item
 
     def _next(self):
         with self.cv:
@@ -310,7 +366,11 @@ class Outbox(threading.Thread):
     def _msg(self, op):
         chat = self.bot.chat
         ref: MsgRef = op["ref"]
+        if ref.expired:
+            return
         p: dict = {"chat_id": chat}
+        if op.get("part") and op["op"] == "edit" and (ref.id is None or ref.dead):
+            op["op"] = "send"
         try:
             if op["op"] == "send":
                 p.update(
@@ -323,7 +383,9 @@ class Outbox(threading.Thread):
                         "message_id": op["reply_to"],
                         "allow_sending_without_reply": True,
                     }
-                ref.id = self._send_html("sendMessage", p)["message_id"]
+                if op.get("plain"):
+                    p.pop("parse_mode")
+                ref.id = self.tg.call("sendMessage", **p)["message_id"]
             elif op["op"] == "edit":
                 if ref.id is None:
                     return
@@ -335,7 +397,9 @@ class Outbox(threading.Thread):
                 )
                 if op["markup"]:
                     p["reply_markup"] = op["markup"]
-                self._send_html("editMessageText", p)
+                if op.get("plain"):
+                    p.pop("parse_mode")
+                self.tg.call("editMessageText", **p)
             elif op["op"] == "delete":
                 if ref.id is not None:
                     self.tg.call("deleteMessage", chat_id=chat, message_id=ref.id)
@@ -348,7 +412,10 @@ class Outbox(threading.Thread):
                     cap = esc(R.strip_tags(cap)[:990]) + "…"
                 if cap:
                     p.update(caption=cap, parse_mode="HTML")
-                files = {op["field"]: (op["name"], op["data"])}
+                upload = (op["name"], op["data"])
+                if op["method"] == "sendVoice":
+                    upload = (*upload, "audio/ogg")
+                files = {op["field"]: upload}
                 try:
                     r = self.tg.call(op["method"], files=files, **p)
                 except TGError as e:
@@ -358,11 +425,15 @@ class Outbox(threading.Thread):
                         or not ("parse" in e.desc.lower() or "entit" in e.desc.lower())
                     ):
                         raise
+                    if ref.expired:
+                        return
                     p.pop("parse_mode")
                     p["caption"] = R.strip_tags(cap)[:1000]
                     r = self.tg.call(op["method"], files=files, **p)
                 ref.id = r["message_id"]
             self.stats[op["op"]] += 1
+            if op.get("part"):
+                log("Answer delivered", op["part"], op["op"], "plain" if op.get("plain") else "html")
         except TGError as e:
             d = e.desc.lower()
             if e.code == 429:
@@ -370,31 +441,53 @@ class Outbox(threading.Thread):
                 log("flood control on messages, retry after", e.retry_after)
                 with self.cv:
                     self.msg_block = time.monotonic() + (e.retry_after or 3) + 0.5
-                    self.q.appendleft(op)
+                    self._requeue(op)
+            elif (
+                op["op"] in ("send", "edit")
+                and e.code in (400, 413)
+                and not op.get("plain")
+                and (
+                    e.code == 413
+                    or any(
+                        word in d
+                        for word in ("parse", "too long", "entit", "too many tags", "message text is empty")
+                    )
+                )
+            ):
+                self._plain_retry(op)
+            elif (
+                op.get("part")
+                and op["op"] == "edit"
+                and ("not found" in d or "can't be edited" in d or "cannot be edited" in d)
+            ):
+                log("Preview unavailable, sending answer", op["part"])
+                with self.cv:
+                    self._requeue(dict(op, op="send", ref=MsgRef(scope=ref.scope)))
+            elif 500 <= e.code < 600 and op["tries"] < 5:
+                op["tries"] += 1
+                with self.cv:
+                    self.msg_block = max(self.msg_block, time.monotonic() + min(2 ** op["tries"], 15))
+                    self._requeue(op)
             elif "not modified" in d:
                 pass
             elif "not found" in d or "can't be edited" in d or "message can't be deleted" in d:
                 ref.dead = True
             else:
-                log(f"{op['op']} failed:", e)
+                log(f"{op['op']} failed:", e.code)
 
-    def _send_html(self, method: str, p: dict):
-        """Send HTML; if Telegram rejects the markup or length, resend as plain text."""
-        try:
-            return self.tg.call(method, **p)
-        except TGError as e:
-            d = e.desc.lower()
-            if e.code != 400 or not ("parse" in d or "too long" in d or "entit" in d):
-                raise
-            log(f"{method}: {e.desc}; resending as plain text")
-            self.stats["plain_fallback"] += 1
-            p = dict(p)
-            p.pop("parse_mode", None)
-            txt = R.strip_tags(p["text"])
-            while R.u16(txt) > 4000:
-                txt = txt[: -max(1, (R.u16(txt) - 4000))]
-            p["text"] = txt or "·"
-            return self.tg.call(method, **p)
+    def _plain_retry(self, op):
+        """Queue every fallback piece ahead of later messages, through normal throttling."""
+        chunks = R.text_pages(R.strip_tags(op["text"]) or "·", 3900)
+        self.stats["plain_fallback"] += 1
+        log("Telegram formatting fallback", op.get("part", ""), len(chunks), "pieces")
+        ops = []
+        for i, chunk in enumerate(chunks):
+            item = dict(op, text=chunk, plain=True, markup=op["markup"] if i == len(chunks) - 1 else None)
+            if i:
+                item.update(op="send", ref=MsgRef(scope=op["ref"].scope))
+            ops.append(item)
+        with self.cv:
+            self._requeue(*ops)
 
     def _draft(self, d):
         view = d["view"]
@@ -468,3 +561,4 @@ def poll_forever(bot):
         if ups:
             bot.state["offset"] = offset
             bot.save_state()
+            del u, ups  # Do not retain a batch of voice IDs and prompts during long polling.
