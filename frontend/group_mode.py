@@ -34,6 +34,9 @@ HELP = (
 
 
 def validate(cfg):
+    admins = cfg.get("bind_admin_ids", [])
+    if not isinstance(admins, list) or any(type(uid) is not int or uid <= 0 for uid in admins):
+        raise ValueError("bind_admin_ids must contain positive integer Telegram user IDs")
     gid = cfg["group_id"]
     if type(gid) is not int or gid > 0:
         raise ValueError("Invalid group ID")
@@ -64,7 +67,9 @@ def enroll(cfg, save):
     updated = dict(cfg, group_only=True, coding_tools=False, bind_hash=digest(code))
     validate(updated)
     save(updated)
-    print("Start the group-only bot, then send this once as the paired account in the intended group:")
+    print(
+        "Start the group-only bot, then send this once as the owner or a binding admin in the intended group:"
+    )
     print(f"/bind@{me['username']} {code}")
 
 
@@ -275,7 +280,7 @@ class GroupBot:
         if not self.chat:
             if (
                 cq
-                or uid != self.cfg["chat_id"]
+                or (uid != self.cfg["chat_id"] and uid not in self.cfg.get("bind_admin_ids", []))
                 or head != "/bind"
                 or target != self.username
                 or msg.get("forward_origin")

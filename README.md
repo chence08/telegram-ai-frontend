@@ -43,7 +43,7 @@ For a background service, stop the foreground process first. Run `bin/tg-bot ins
 
 1. Pair the operator in a private chat using steps 1–3 above. Add the bot to the intended group. Leave [Telegram privacy mode](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get) on.
 2. Stop the foreground process or run `bin/tg-bot stop`. Run `bin/tg-bot group` on the host. This disables private access and coding tools in the saved configuration.
-3. Start with `bin/tg-bot group-run` or reinstall the stopped service with `bin/tg-bot install`. Send the exact one-time command printed in step 2 **as the paired account in the intended group**. Send it directly, with anonymous admin mode off. Wait for the confirmation.
+3. Start with `bin/tg-bot group-run` or reinstall the stopped service with `bin/tg-bot install`. Send the exact one-time command printed in step 2 **as the paired account or a [binding admin](docs/operations.md#group-only-mode) in the intended group**. Send it directly, with anonymous admin mode off. Wait for the confirmation.
 4. Each member opens `/model`, picks an endpoint and sends `/ask your prompt`. If several bots are present, address commands to the bot, for example `/model@YourBot`. Replies to bot messages also work. Ordinary group chatter is ignored.
 
 Members can send photos, use image and video cards, run `/swarm`, request `/help` and use `/stop` for their own job. To set a seed, tap **Seed → Type a seed** and send `/ask 123456`. Each text request starts fresh. Everyone in the group can see the results. Private history, documents, shell access and coding tools are unavailable. See [group operations](docs/operations.md#group-only-mode) for recovery and limits.

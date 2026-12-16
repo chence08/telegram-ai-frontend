@@ -11,7 +11,7 @@ This alpha assumes one trusted operator, either one private chat or one designat
 
 ## Group access
 
-The local enrollment command stores a hash of a random code. Until the paired Telegram user sends the addressed command in a group or supergroup, no prompts are accepted. The controller saves the exact numeric chat ID and clears the hash before accepting work. Replaying the command, forwarding it, changing the group title or inviting the bot elsewhere cannot grant access. All private chats are ignored, including the owner's. Anonymous senders, channel posts and other bots cannot prompt.
+The local enrollment command stores a hash of a random code. Until the paired Telegram user or an explicitly configured binding admin sends the addressed command in a group or supergroup, no prompts are accepted. The controller saves the exact numeric chat ID and clears the hash before accepting work. Replaying the command, forwarding it, changing the group title or inviting the bot elsewhere cannot grant access. All private chats are ignored, including the owner's. Anonymous senders, channel posts and other bots cannot prompt.
 
 Treat membership as permission to consume inference capacity and see the group's prompts, media, available models, ports and backend notifications. Review invite links and group membership. Each member controls only their own cards and jobs. The group controller never constructs the private agent. It rejects configurations that enable coding tools. Local inference servers, ComfyUI nodes and Telegram may retain inputs and outputs independently. Stop the service before changing access settings or restoring backups. Restoring old private settings can reopen private access with a generic runner.
 

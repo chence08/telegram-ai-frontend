@@ -106,6 +106,36 @@ class GroupTests(unittest.TestCase):
         self.save.assert_not_called()
         self.assertFalse(self.bot.chat or self.bot.members or self.bot.out.fast or self.bot.out.q)
 
+    def test_owner_and_admin_share_one_binding(self):
+        for first, second in ((7, 8), (8, 7)):
+            with self.subTest(first=first):
+                b = self.new_bot(dict(PENDING, bind_admin_ids=[8]))
+                for update in (
+                    message(BIND, user=9),
+                    message("/bind@TestBot invalid", user=8),
+                    message(BIND, user=8, kind="private", group=8),
+                    message(BIND, user=8, sender_chat={"id": -10}),
+                    message(BIND, user=8, forward_origin={"type": "user"}),
+                ):
+                    b.handle(update)
+                self.assertFalse(b.chat or b.out.q)
+                b.handle(message(BIND, user=first))
+                self.assertEqual(b.chat, -10)
+                self.assertEqual(b.cfg["chat_id"], 7)
+                self.assertEqual(b.cfg["bind_hash"], "")
+                self.assertEqual(b.cfg["bind_admin_ids"], [8])
+                restored = self.new_bot(b.cfg)
+                restored.handle(message(BIND, user=second, group=-20))
+                restored.handle(message("/help", user=8, kind="private", group=8))
+                restored.handle(message("/model", user=8, group=-20))
+                self.assertEqual(restored.chat, -10)
+                self.assertFalse(restored.members or restored.out.q)
+
+    def test_invalid_binding_admin_configuration_fails_closed(self):
+        for admins in (8, "8", [True], [0], [-10], [8, "9"], None):
+            with self.subTest(admins=admins), self.assertRaises(ValueError):
+                validate(dict(PENDING, bind_admin_ids=admins))
+
     def test_failed_save_stays_closed(self):
         self.save.side_effect = OSError
         with self.assertRaises(OSError):

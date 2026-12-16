@@ -72,6 +72,7 @@ def load_conf() -> dict:
         "group_only": False,
         "group_id": 0,
         "bind_hash": "",
+        "bind_admin_ids": [],
         "api_base": "https://api.telegram.org",
         "default_endpoint": "http://127.0.0.1:8011/v1",
         "endpoints": ["http://127.0.0.1:8010/v1", "http://127.0.0.1:8000/v1", "http://127.0.0.1:8001/v1"],

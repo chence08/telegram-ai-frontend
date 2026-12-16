@@ -34,7 +34,7 @@ flowchart LR
 
 ## Group request path
 
-The group runner validates the configuration before creating a poller. Every message and callback passes the same group and sender checks. Only an owner enrollment can set the outbox destination. A session nonce scopes buttons to one member. Card actions are validated against the current controls. The worker uses stateless chat completions, the tool-free team runner or that member's Studio. Private histories and agent hooks are never loaded by the group controller.
+The group runner validates the configuration before creating a poller. Every message and callback passes the same group and sender checks. Only enrollment by the owner or a configured binding admin can set the outbox destination. A session nonce scopes buttons to one member. Card actions are validated against the current controls. The worker uses stateless chat completions, the tool-free team runner or that member's Studio. Private histories and agent hooks are never loaded by the group controller.
 
 The discovery watcher replaces the model list as a snapshot. Group pickers resolve stable keys against the current snapshot. A missing model requires a new choice. Group deliveries share a rate limit and use final messages instead of private drafts.
 
