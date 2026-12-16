@@ -1,6 +1,6 @@
 # Security and privacy
 
-This alpha assumes one trusted operator, one private chat and trusted local inference servers. Run it under a dedicated, unprivileged account. Keep it away from production credentials, other users' data and privileged container sockets.
+This alpha assumes one trusted operator, either one private chat or one designated group, and trusted local inference servers. Run it under a dedicated, unprivileged account. Keep it away from production credentials, other users' data and privileged container sockets.
 
 ## Before pairing
 
@@ -9,7 +9,13 @@ This alpha assumes one trusted operator, one private chat and trusted local infe
 - A local model does not make Telegram a private transport. Prompts, uploaded files, replies, diagnostics and generated media can reach Telegram. Avoid sending secrets.
 - On a shared host, consider `detect_gpu = false`, explicit endpoints and an empty `scan_ports` list. Loopback ports can be reused by other processes. Discovery does not authenticate the service. Select only endpoints you trust. Chat context carries across manual selections.
 
-## Tools and permissions
+## Group access
+
+The local enrollment command stores a hash of a random code. Until the paired Telegram user sends the addressed command in a group or supergroup, no prompts are accepted. The controller saves the exact numeric chat ID and clears the hash before accepting work. Replaying the command, forwarding it, changing the group title or inviting the bot elsewhere cannot grant access. All private chats are ignored, including the owner's. Anonymous senders, channel posts and other bots cannot prompt.
+
+Treat membership as permission to consume inference capacity and see the group's prompts, media, available models, ports and backend notifications. Review invite links and group membership. Each member controls only their own cards and jobs. The group controller never constructs the private agent. It rejects configurations that enable coding tools. Local inference servers, ComfyUI nodes and Telegram may retain inputs and outputs independently. Stop the service before changing access settings or restoring backups. Restoring old private settings can reopen private access with a generic runner.
+
+## Private tools and permissions
 
 `coding_tools = false` is the Telegram default. Plain chat and `/swarm` do not need host access. Plain chat accepts photos and UTF-8 documents. It does not execute shell shortcuts or expand host file mentions.
 

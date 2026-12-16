@@ -24,7 +24,7 @@ Tests use temporary homes, mocked transports and synthetic messages. Use `PYTHON
 ## Review checklist
 
 - Does an offline server leave the frontend responsive? Can a stale button target the wrong endpoint?
-- Are chat updates confined to the paired private user? Are captions and errors safely escaped and bounded?
+- Are updates confined to the paired user or single authorized group? Do member actions stay isolated? Are captions and errors safely escaped and bounded?
 - Do tests cover cancellation, errors and queue ownership as well as successful responses?
 - Does the change keep credentials, logs, sessions, model weights and machine-specific identifiers out of Git?
 

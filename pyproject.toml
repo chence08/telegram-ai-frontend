@@ -6,4 +6,4 @@ line-length = 110
 select = ["E4", "E9", "F", "I"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["agent", "discovery", "profiles", "views", "tg_bot", "tg_comfy", "comfy_client", "team", "telegram_io", "tg_render", "terminal"]
+known-first-party = ["agent", "group_mode", "discovery", "profiles", "views", "tg_bot", "tg_comfy", "comfy_client", "team", "telegram_io", "tg_render", "terminal"]

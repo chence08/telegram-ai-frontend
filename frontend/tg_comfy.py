@@ -627,6 +627,11 @@ class Studio:
                 return
         self.new_card(text)
 
+    def media_error(self, detail):
+        if self.bot.cfg.get("group_only"):
+            detail = "Media request failed. Check the model and try again."
+        self.bot.out.send(detail)
+
     def on_photo(self, data: bytes, caption: str):
         if self.family != "flux3":
             self.bot.out.send(
@@ -637,7 +642,7 @@ class Studio:
         try:
             name = self.client.upload(data, f"ref-{secrets.token_hex(8)}.jpg")
         except Exception as e:  # noqa: BLE001
-            self.bot.out.send(f"⚠ Could not upload the reference to ComfyUI: {esc(str(e))}")
+            self.media_error(f"⚠ Could not upload the reference to ComfyUI: {esc(str(e))}")
             return
         spec = next((s for s in reversed(self.cards.values()) if s["family"] == "flux3"), None)
         if caption or spec is None:
@@ -764,7 +769,7 @@ class Studio:
                 try:
                     self.bot.out.media("sendDocument", "document", f["filename"], self.client.fetch(f))
                 except Exception as e:  # noqa: BLE001
-                    self.bot.out.send(f"⚠ Could not fetch {esc(f['filename'])}: {esc(str(e))}")
+                    self.media_error(f"⚠ Could not fetch {esc(f['filename'])}: {esc(str(e))}")
 
     # ---- generation (worker thread) ---------------------------------------------------------------
     def generate(self, spec: dict):
@@ -797,7 +802,7 @@ class Studio:
         except Exception as e:  # noqa: BLE001
             view.close()
             down = isinstance(e, (C.httpx.ConnectError, ConnectionError))
-            self.bot.out.send(
+            self.media_error(
                 f"⚠ <b>{esc(f['name'])}</b> failed: <code>{esc(str(e)[:1500])}</code>"
                 + ("\nCheck ComfyUI and refresh /model." if down else "")
             )
@@ -819,7 +824,7 @@ class Studio:
                 (m[1] for m in (hist.get("status") or {}).get("messages", []) if m[0] == "execution_error"),
                 {},
             )
-            self.bot.out.send(
+            self.media_error(
                 f"⚠ <b>{esc(f['name'])}</b> error in {esc(str(msg.get('node_type', '?')))}: "
                 f"<code>{esc(str(msg.get('exception_message', ''))[:1500])}</code>"
             )
@@ -880,7 +885,7 @@ class Studio:
             try:
                 data = self.client.fetch(fl)
             except Exception as e:  # noqa: BLE001
-                self.bot.out.send(f"⚠ Could not fetch {esc(fl['filename'])}: {esc(str(e))}")
+                self.media_error(f"⚠ Could not fetch {esc(fl['filename'])}: {esc(str(e))}")
                 continue
             name = fl["filename"]
             cap = caption if i == 0 else ""
@@ -894,6 +899,9 @@ class Studio:
                         duration=max(1, round(C.h3_frames(spec["seconds"]) / C.H3_FPS)),
                     )
                 if len(data) > 49 * 1024 * 1024:
+                    if self.bot.cfg.get("group_only"):
+                        self.bot.out.send("The video exceeds the Telegram upload limit. Try a smaller size.")
+                        continue
                     self.bot.out.send(
                         f"{caption}\n⚠ The video is {len(data) / 2**20:.0f} MB, over the 50 MB bot "
                         "upload limit; it is in ~/comfy/output/" + esc(fl.get("subfolder", "")),

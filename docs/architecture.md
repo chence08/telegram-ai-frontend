@@ -1,10 +1,10 @@
 # Architecture
 
-The frontend is a long-running client for a single paired private chat. Its lifetime is independent of model residency.
+The frontend is a long-running client for one paired private chat or one bound group. Its lifetime is independent of model residency.
 
 ```mermaid
 flowchart LR
-    U[Telegram private chat] --> P[Long polling]
+    U[Authorized Telegram chat] --> P[Long polling]
     P --> B[Pairing and controller]
     B --> Q[Job queue]
     D[API discovery] --> B
@@ -24,14 +24,21 @@ flowchart LR
 | Layer | Source | Responsibility |
 | --- | --- | --- |
 | Telegram | [telegram_io.py](../frontend/telegram_io.py), [tg_render.py](../frontend/tg_render.py), [views.py](../frontend/views.py) | HTTP, ordered sends, draft throttling, HTML escaping, pagination and progress |
-| Controller | [tg_bot.py](../frontend/tg_bot.py) | Pairing, callbacks, polling offset, queue, settings, metrics and session routing |
+| Group controller | [group_mode.py](../frontend/group_mode.py) | Owner enrollment, group gate, sender sessions and inference-only jobs |
+| Private controller | [tg_bot.py](../frontend/tg_bot.py) | Pairing, callbacks, polling offset, queue, settings, metrics and session routing |
 | Discovery | [discovery.py](../frontend/discovery.py) | Candidate endpoints, model identity, API probes and stable change detection |
 | Chat | [profiles.py](../frontend/profiles.py), [agent.py](../frontend/agent.py) | Template options, SSE, context, history and optional coding tools |
 | Parallel tasks | [team.py](../frontend/team.py) | A planner, up to four concurrent workers and a writer on the selected chat API |
 | Media | [tg_comfy.py](../frontend/tg_comfy.py), [comfy_client.py](../frontend/comfy_client.py) | Prompt cards, graph construction, seed and adapter settings, progress and file transfer |
 | Optional terminal | [terminal.py](../frontend/terminal.py) | Textual UI for the same coding agent |
 
-## When a backend changes
+## Group request path
+
+The group runner validates the configuration before creating a poller. Every message and callback passes the same group and sender checks. Only an owner enrollment can set the outbox destination. A session nonce scopes buttons to one member. Card actions are validated against the current controls. The worker uses stateless chat completions, the tool-free team runner or that member's Studio. Private histories and agent hooks are never loaded by the group controller.
+
+The discovery watcher replaces the model list as a snapshot. Group pickers resolve stable keys against the current snapshot. A missing model requires a new choice. Group deliveries share a rate limit and use final messages instead of private drafts.
+
+## Private controller and backend changes
 
 1. Startup restores the saved selection. First use requires a choice. A missing saved endpoint remains selected until the user chooses another one.
 2. The watcher refreshes the catalog around every 20 seconds. Two consecutive observations confirm an arrival or departure. Set `notify_changes = false` to silence notifications. `/model` forces a fresh read.
@@ -42,7 +49,7 @@ flowchart LR
 
 ## Work and cancellation
 
-One worker processes chat, media and swarm jobs. The outbox runs independently so slow Telegram sends do not block token generation. Host tool prompts carry a per-request nonce. The agent profile and console hooks are process-global, so running several independent users inside one process would require a redesign.
+One worker processes chat, media and swarm jobs. The outbox runs independently so slow Telegram sends do not block token generation. Host tool prompts carry a per-request nonce. The agent profile and console hooks are process-global, so only the private controller uses them.
 
 `/swarm` sends an isolated goal to the chosen model. The planner proposes up to four tasks. If it returns invalid JSON, two workers propose a solution and critique its assumptions. A writer combines their reports. Workers have no shell, shared external board, search tools or chat history. The separate coding-agent Task tool is available only when coding tools are enabled.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Telegram front end for the local coding agents (DeepSeek Code / GLM Code / any OpenAI-compatible chat endpoint).
 
-One process, one exclusive user (paired with a one-time code). It reuses the ds/glm agent core: same tools,
+Private mode pairs one user. Group mode uses a separate inference-only handler. It reuses the ds/glm agent core: same tools,
 permission prompts, sessions (separate per profile), so chats move freely between Telegram and the terminal.
 
 Performance and Telegram limits come first:
@@ -41,11 +41,12 @@ from pathlib import Path
 import httpx
 
 import agent as core
+import group_mode
 import tg_comfy
 import tg_render as R
 from discovery import Catalog, Changes, local_base, model_key
 from team import run_team
-from telegram_io import TG, MsgRef, Outbox, TGError, log
+from telegram_io import TG, MsgRef, Outbox, kb, log, poll_forever
 from tg_render import esc
 from views import TODO_ICONS, LiveLog, RunView, StreamView, TgConsole, diff_text
 
@@ -68,6 +69,9 @@ def load_conf() -> dict:
         "token": "",
         "chat_id": 0,
         "pair_code": "",
+        "group_only": False,
+        "group_id": 0,
+        "bind_hash": "",
         "api_base": "https://api.telegram.org",
         "default_endpoint": "http://127.0.0.1:8011/v1",
         "endpoints": ["http://127.0.0.1:8010/v1", "http://127.0.0.1:8000/v1", "http://127.0.0.1:8001/v1"],
@@ -82,9 +86,10 @@ def load_conf() -> dict:
     }
     if CONF.is_file():
         c.update(tomllib.loads(CONF.read_text()))
-    for key in ("coding_tools", "detect_gpu", "notify_changes"):
+    for key in ("coding_tools", "detect_gpu", "notify_changes", "group_only"):
         if not isinstance(c[key], bool):
             raise ValueError(f"{key} must be true or false")
+    group_mode.validate(c)
     for profile in c.get("profiles", {}).values():
         if profile not in core.PROFILES:
             raise ValueError("Unknown profile in config.toml")
@@ -277,11 +282,6 @@ def bar(frac: float, n: int = 12) -> str:
     return "▰" * k + "▱" * (n - k)
 
 
-def kb(*rows) -> dict:
-    """Inline keyboard from rows of (label, callback_data)."""
-    return {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in rows if row]}
-
-
 def short_home(p: str) -> str:
     h = str(Path.home())
     return "~" + p[len(h) :] if p == h or p.startswith(h + "/") else p
@@ -291,6 +291,8 @@ def short_home(p: str) -> str:
 class Bot:
     def __init__(self):
         self.cfg = load_conf()
+        if self.cfg["group_only"]:
+            raise ValueError("Private mode disabled")
         if not self.cfg["token"] or not (self.cfg["pair_code"] or self.cfg["chat_id"]):
             sys.exit(f"No bot token in {CONF}. Run: tg-bot setup")
         self.tg = TG(self.cfg["token"], self.cfg["api_base"])
@@ -622,31 +624,6 @@ class Bot:
         return html, ["✅ Yes", "♾ Yes to all edits", "✋ No"]
 
     # ---- incoming updates ----------------------------------------------------------------------
-    def poll_forever(self):
-        offset = int(self.state.get("offset", 0))
-        while True:
-            try:
-                ups = self.tg.call(
-                    "getUpdates",
-                    poll=True,
-                    offset=offset,
-                    timeout=50,
-                    allowed_updates=["message", "callback_query", "stopped_message_generation"],
-                )
-            except (TGError, httpx.HTTPError) as e:
-                log("getUpdates failed:", type(e).__name__)
-                time.sleep(3 if not isinstance(e, TGError) or e.code != 409 else 10)
-                continue
-            for u in ups:
-                offset = u["update_id"] + 1
-                try:
-                    self.handle(u)
-                except Exception:  # noqa: BLE001
-                    log("update error:", traceback.format_exc())
-            if ups:
-                self.state["offset"] = offset
-                self.save_state()
-
     def handle(self, u: dict):
         if "callback_query" in u:
             cq = u["callback_query"]
@@ -1811,12 +1788,14 @@ class Bot:
         if not self.cfg["coding_tools"]:
             cmds = [(k, v) for k, v in cmds if k not in {"mode", "cd", "memory", "init", "todos"}]
         self.out.quick("setMyCommands", commands=[{"command": c, "description": d} for c, d in cmds])
-        self.poll_forever()
+        poll_forever(self)
 
 
 # ============================================================================================ setup
 def setup():
     c = load_conf()
+    if c["group_only"]:
+        sys.exit("Group mode is locked. Use a separate configuration for private setup.")
     print(
         "Telegram front end setup.\n1. In Telegram, open @BotFather, send /newbot and copy the token it gives you."
     )
@@ -1838,7 +1817,7 @@ def setup():
 def main():
     os.umask(0o077)
     ap = argparse.ArgumentParser(prog="tg_bot.py")
-    ap.add_argument("cmd", choices=["run", "setup", "check"])
+    ap.add_argument("cmd", choices=["run", "setup", "check", "group", "group-run"])
     args = ap.parse_args()
     if args.cmd == "check":
         cfg = load_conf()
@@ -1853,7 +1832,13 @@ def main():
         return
     if args.cmd == "setup":
         return setup()
-    Bot().run()
+    cfg = load_conf()
+    if args.cmd == "group":
+        group_mode.enroll(cfg, save_conf)
+    elif cfg["group_only"] or args.cmd == "group-run":
+        group_mode.GroupBot(cfg, save_conf, CONF_DIR / "group-offset").run()
+    else:
+        Bot().run()
 
 
 if __name__ == "__main__":

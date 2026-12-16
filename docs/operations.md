@@ -18,7 +18,16 @@ Only one poller can use a token. Stop the foreground bot before using systemd. T
 
 For upgrades, save the current commit ID and back up private state outside the checkout. Wait for the queue to drain. Test a clean checkout, stop the old frontend, install dependencies and run `scripts/check` and `bin/tg-bot check` before enabling the new service. To roll back, stop the new process and start the previous checkout with its original environment and compatible state. Leave model servers alone throughout.
 
-## Smoke test
+## Group-only mode
+
+Follow [the group setup steps](../README.md#use-one-group-exclusively). Stop the process before running `bin/tg-bot group`. A running process holds its previous policy in memory. Reinstall the stopped service to pin its launcher to `group-run`, which refuses a private configuration. Keep the Telegram token, owner ID, binding hash and group ID in the private configuration directory.
+
+- **Before binding** the bot is silent except for a successful enrollment. If you lose the command, stop the service, run `bin/tg-bot group` again and start it. The previous code expires.
+- **After binding** verify that `/model@YourBot` works in the group and that the same command in a private chat is ignored. The group has its own menu. The model picker shows the most recent discovery snapshot. Allow around 20 seconds after a backend starts.
+- **To replace a group** stop the service and back up the TOML file privately. Remove `group_id`, `bind_hash` and `group_only` together while stopped. Keep the paired owner and token. Run `bin/tg-bot group` immediately, then `bin/tg-bot group-run` or reinstall the service and repeat enrollment. A group upgrade that changes the numeric ID also requires enrollment. Never run a private poller during recovery.
+- **Capacity and state** one worker processes up to 12 waiting jobs, with at most one outstanding job per sender. The last 128 member sessions are held in memory. Restarting clears selections, cards and jobs. Only the shared polling offset is stored in `group-offset` beside the configuration. Private sessions stay separate. A running chat request may finish on the server after cancellation. The client drops its answer.
+
+## Private smoke test
 
 1. Open `/model`. Verify model IDs and ports. Select a chat endpoint and send a short message. Check final delivery even if the Telegram client lacks draft support.
 2. Use `/status`. A generic server can serve chat without exposing throughput counters.

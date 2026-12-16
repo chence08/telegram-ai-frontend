@@ -437,3 +437,34 @@ class Outbox(threading.Thread):
                     self.cv.notify()
             else:
                 log("draft failed:", e)
+
+
+def kb(*rows) -> dict:
+    """Inline keyboard from rows of (label, callback_data)."""
+    return {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in rows if row]}
+
+
+def poll_forever(bot):
+    offset = int(bot.state.get("offset", 0))
+    while True:
+        try:
+            ups = bot.tg.call(
+                "getUpdates",
+                poll=True,
+                offset=offset,
+                timeout=50,
+                allowed_updates=["message", "callback_query", "stopped_message_generation"],
+            )
+        except (TGError, httpx.HTTPError) as e:
+            log("getUpdates failed:", type(e).__name__)
+            time.sleep(3 if not isinstance(e, TGError) or e.code != 409 else 10)
+            continue
+        for u in ups:
+            offset = u["update_id"] + 1
+            try:
+                bot.handle(u)
+            except Exception as e:  # noqa: BLE001
+                log("update error:", type(e).__name__)
+        if ups:
+            bot.state["offset"] = offset
+            bot.save_state()
